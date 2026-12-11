@@ -200,7 +200,7 @@ typedef NS_ENUM(NSUInteger, ViewportResetMode) {
  * check guards runtime dispatch. */
 #include <Availability.h>
 #include <TargetConditionals.h>
-#if defined(TARGET_OS_TV) && TARGET_OS_TV
+#if (defined(TARGET_OS_TV) && TARGET_OS_TV) || (defined(TARGET_OS_VISION) && TARGET_OS_VISION)
 #  define METAL_HDR_AVAILABLE 0
 #elif TARGET_OS_OSX && defined(__MAC_11_0)
 #  define METAL_HDR_AVAILABLE 1
@@ -4274,8 +4274,11 @@ static float metal_hdr_pq_to_nits(float pq)
        * to the frontend's by one paired read, since CLOCK_MONOTONIC
        * counts sleep and the host clock does not. 0 means the drawable
        * was never shown. */
-      if (apple_runtime_available(APPLE_RUNTIME_VER(10, 15, 4),
-               APPLE_RUNTIME_VER(10, 3, 0), APPLE_RUNTIME_VER(10, 3, 0)))
+      /* The visionOS simulator's drawables do not implement it,
+       * though the SDK declares it */
+      if (     apple_runtime_available(APPLE_RUNTIME_VER(10, 15, 4),
+               APPLE_RUNTIME_VER(10, 3, 0), APPLE_RUNTIME_VER(10, 3, 0))
+            && [drawable respondsToSelector:@selector(addPresentedHandler:)])
          [(id<MetalPresentedDrawable>)drawable addPresentedHandler:
             ^(id<MTLDrawable> _Nonnull shown) {
                CFTimeInterval at = [(id<MetalPresentedDrawable>)shown presentedTime];
@@ -7653,7 +7656,11 @@ static void metal_views_render(metal_views_t *vs,
 - (void)mtkView:(MTKView *)view drawableSizeWillChange:(CGSize)size
 {
 #ifdef HAVE_COCOATOUCH
+#if TARGET_OS_VISION
+    CGFloat scale = view.traitCollection.displayScale;
+#else
     CGFloat scale = [[UIScreen mainScreen] scale];
+#endif
     [self setViewportDims:VIDEO_SCALE_PACK(
           (unsigned)((unsigned int)view.bounds.size.width  * scale),
           (unsigned)((unsigned int)view.bounds.size.height * scale))

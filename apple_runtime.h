@@ -35,6 +35,12 @@
 #include <sys/sysctl.h>
 #endif
 
+/* visionOS takes the iOS column below; that holds only from visionOS 26,
+ * whose version numbers are iOS's. */
+#if defined(TARGET_OS_VISION) && TARGET_OS_VISION && __VISION_OS_VERSION_MIN_REQUIRED < 260000
+#error "visionOS builds need a deployment target of 26.0 or later"
+#endif
+
 /* API_AVAILABLE / API_UNAVAILABLE came with the iOS 11 / macOS 10.13
  * SDKs. Against an older SDK, clang gets the same availability
  * attribute they expand to - so code annotated as newer than the floor

@@ -79,7 +79,7 @@
 @class EmulatorTouchMouseHandler;
 #endif
 
-#if TARGET_OS_IOS
+#if TARGET_OS_IOS || TARGET_OS_VISION
 @interface CocoaView : UIViewController
 
 #elif TARGET_OS_TV

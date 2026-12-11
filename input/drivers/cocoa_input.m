@@ -48,6 +48,12 @@ static CMMotionManager *motionManager;
 #endif
 #ifdef HAVE_MFI
 #import <GameController/GameController.h>
+#if TARGET_OS_VISION
+#include "../../ui/drivers/cocoa/vision_window.h"
+#ifdef HAVE_MENU
+#include "../../menu/menu_driver.h"
+#endif
+#endif
 #endif
 /* CoreHaptics needs an iOS 13 SDK. Built against an older one there is
  * no RAKeypressHaptics class, its lookup answers nil, and keypresses
@@ -470,6 +476,37 @@ static void *cocoa_input_init(const char *joypad_driver)
    return apple;
 }
 
+#if TARGET_OS_VISION && defined(HAVE_MFI)
+/* The Sense gun is the game's: in the menu its aim would hover, and its
+ * trigger click, over what the pad is choosing */
+static bool cocoa_input_sense_is_gun(void)
+{
+#ifdef HAVE_MENU
+   return !(menu_state_get_ptr()->flags & MENU_ST_FLAG_ALIVE);
+#else
+   return true;
+#endif
+}
+
+/* A tracked Sense controller is where the pointer, and so the lightgun,
+ * is; pointed past the window, it is off the screen */
+static void cocoa_input_vision_aim(cocoa_input_data_t *apple)
+{
+   float x, y, scale;
+   bool  on_window;
+   if (     !cocoa_input_sense_is_gun()
+         || !rarch_vision_aim(RARCH_VISION_HAND_RIGHT, &x, &y, &on_window))
+      return;
+   scale                  = cocoa_screen_get_native_scale();
+   if (on_window)
+      apple->window_pos   = COCOA_POS_PACK((int)(x * scale), (int)(y * scale));
+   else
+      apple->window_pos   = COCOA_POS_PACK(-0x7fff, -0x7fff);
+   if (!apple->touch_count)
+      apple->touch_pos[0] = apple->window_pos;
+}
+#endif
+
 static void cocoa_input_poll(void *data)
 {
    cocoa_input_data_t *apple = (cocoa_input_data_t*)data;
@@ -478,6 +515,9 @@ static void cocoa_input_poll(void *data)
       return;
 
    COCOA_KEY_POLL(apple_keys);
+#if TARGET_OS_VISION && defined(HAVE_MFI)
+   cocoa_input_vision_aim(apple);
+#endif
 #if TARGET_OS_OSX
    cocoa_pointers_publish(apple, cocoa_screen_get_backing_scale_factor());
 #else
@@ -494,8 +534,16 @@ static unsigned cocoa_bind_mouse_buttons(void *data, unsigned port)
    cocoa_input_data_t *apple = (cocoa_input_data_t*)data;
    unsigned held             = 0;
 
-   if (!apple || input_config_get_mouse_index(port) != 0)
+   if (!apple)
       return 0;
+#if TARGET_OS_VISION && defined(HAVE_MFI)
+   /* The Sense gun is every port's, as its aim is: a core puts its gun
+    * on the port its system did, Duck Hunt's on the second */
+   if (cocoa_input_sense_is_gun())
+      held = mfi_sense_gun_buttons();
+#endif
+   if (input_config_get_mouse_index(port) != 0)
+      return held;
    if (apple->mouse_buttons & 1) held |= INPUT_POINTER_LEFT;
    if (apple->mouse_buttons & 2) held |= INPUT_POINTER_RIGHT;
    return held;

@@ -4,5 +4,6 @@ iOS/filters/
 iOS/Frameworks/
 tvOS/filters/
 tvOS/Frameworks/
+visionOS/Frameworks/
 fastlane/report.xml
 RetroArch.ipa

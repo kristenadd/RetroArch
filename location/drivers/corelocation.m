@@ -122,6 +122,8 @@ static void corelocation_did_change_status(id self, SEL _cmd,
 #if TARGET_OS_OSX
     if (apple_runtime_available(APPLE_RUNTIME_VER(10, 12, 0), 0, 0))
         self.authorized = (status == kCLAuthorizationStatusAuthorizedAlways);
+#elif TARGET_OS_VISION
+    self.authorized = (status == kCLAuthorizationStatusAuthorizedWhenInUse);
 #elif TARGET_OS_IPHONE
     if (apple_runtime_available(0, APPLE_RUNTIME_VER(8, 0, 0), APPLE_RUNTIME_VER(9, 0, 0)))
         self.authorized = (status == kCLAuthorizationStatusAuthorizedWhenInUse ||

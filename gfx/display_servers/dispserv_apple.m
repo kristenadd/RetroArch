@@ -494,7 +494,7 @@ static void *apple_display_server_get_resolution_list(
    currentRate = cocoa_display_link_get_rate([CocoaView get].displayLink);
 
    /* Detect ProMotion displays and available refresh rates */
-#if !TARGET_OS_TV
+#if !TARGET_OS_TV && !TARGET_OS_VISION
    if (apple_runtime_available(0, APPLE_RUNTIME_VER(10, 3, 0), 0))
    {
       long maxFPS = apple_rt_get_long([UIScreen mainScreen],

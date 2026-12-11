@@ -15,7 +15,7 @@ import ImageIO
 
 #if os(macOS)
 import AppKit
-#elseif os(iOS) || os(tvOS)
+#elseif os(iOS) || os(tvOS) || os(visionOS)
 import UIKit
 #endif
 
@@ -38,7 +38,7 @@ private func logTranslation(_ message: String) {
 
 // MARK: - Translation Manager (SwiftUI-based)
 
-#if canImport(Translation) && !os(tvOS)
+#if canImport(Translation) && !os(tvOS) && !os(visionOS)
 @available(macOS 15.0, iOS 18.0, *)
 @MainActor
 private class TranslationManager {
@@ -762,7 +762,7 @@ public func appleTranslateInit() -> Bool {
 
 @_cdecl("apple_translate_can_translate")
 public func appleTranslateCanTranslate() -> Bool {
-    #if canImport(Translation) && !os(tvOS)
+    #if canImport(Translation) && !os(tvOS) && !os(visionOS)
     if #available(macOS 15.0, iOS 18.0, *) {
         return true
     }
@@ -939,7 +939,7 @@ public func appleTranslateImage(
         // Step 2: Translate if needed
         if let target = targetLanguage, sourceLanguage != target {
             logTranslation("[Translation] Translating \(sourceLanguage ?? "auto") -> \(target)")
-            #if canImport(Translation) && !os(tvOS)
+            #if canImport(Translation) && !os(tvOS) && !os(visionOS)
             if #available(macOS 15.0, iOS 18.0, *) {
                 Task { @MainActor in
                     // Translate all blocks sequentially

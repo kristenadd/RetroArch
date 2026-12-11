@@ -34,6 +34,9 @@
 #ifdef __MACH__
 #include <TargetConditionals.h>
 #endif
+#if TARGET_OS_VISION
+#include "../../ui/drivers/cocoa/vision_window.h"
+#endif
 
 #ifndef MAX_MFI_CONTROLLERS
 #define MAX_MFI_CONTROLLERS 4
@@ -94,6 +97,17 @@ static __weak GCController *mfi_controllers[MAX_MFI_CONTROLLERS];
 static MFIRumbleController *mfi_rumblers[MAX_MFI_CONTROLLERS];
 #define MFI_WEAK_RUMBLE 0.7f
 static bool mfi_inited;
+#if TARGET_OS_VISION
+/* A PlayStation VR2 Sense pair is one pad: each hand is a controller of
+ * its own, and fills its half of the slot the first to connect took */
+#define MFI_SENSE_NAME "PlayStation VR2 Sense"
+#define MFI_SENSE_DEADZONE 0.2f
+static __weak GCController *mfi_sense_hands[2];
+static MFIRumbleController *mfi_sense_rumblers[2];
+static int mfi_sense_slot = -1;
+/* The aiming hand's trigger and grip, as INPUT_POINTER_LEFT and _RIGHT */
+static unsigned mfi_sense_gun;
+#endif
 
 /* The physical input profile (macOS 11, iOS/tvOS 14) is reached by
  * selector and its element names by symbol lookup, both resolved once
@@ -242,8 +256,119 @@ static bool mfi_controller_is_connected(GCController *controller)
     for (i = 0; i < MAX_MFI_CONTROLLERS; i++)
         if (mfi_controllers[i] == controller)
             return true;
+#if TARGET_OS_VISION
+    for (i = 0; i < 2; i++)
+        if (mfi_sense_hands[i] == controller)
+            return true;
+#endif
     return false;
 }
+
+#if TARGET_OS_VISION
+static bool mfi_controller_is_spatial(GCController *controller)
+{
+   return [controller.productCategory isEqualToString:GCProductCategorySpatialController];
+}
+
+static int mfi_sense_index(GCController *controller)
+{
+   int i;
+   for (i = 0; i < 2; i++)
+      if (controller && mfi_sense_hands[i] == controller)
+         return i;
+   return -1;
+}
+
+/* The hand its name gives ("... Controller (L)"), else tracking's;
+ * failing both, the first to connect is taken for the right */
+static bool mfi_sense_is_left(GCController *controller)
+{
+   NSString *name = controller.vendorName;
+   if ([name hasSuffix:@"(L)"])
+      return true;
+   if ([name hasSuffix:@"(R)"])
+      return false;
+   switch (rarch_vision_spatial_hand((__bridge const void *)controller))
+   {
+      case RARCH_VISION_HAND_LEFT:
+         return true;
+      case RARCH_VISION_HAND_RIGHT:
+         return false;
+      default:
+         break;
+   }
+   return mfi_sense_hands[1] == controller;
+}
+
+unsigned mfi_sense_gun_buttons(void)
+{
+   return mfi_sense_gun;
+}
+
+static bool mfi_sense_down(NSDictionary *pb, NSString *name)
+{
+   return [(GCControllerButtonInput *)[pb objectForKey:name] isPressed];
+}
+
+/* One hand's half of the pad, on top of what the other hand left there:
+ * its stick is the left or right one (the left's is the d-pad too), its
+ * grip L or R, its trigger L2 or R2. Each hand names its two face
+ * buttons A and B: Square and Triangle on the left, Cross and Circle on
+ * the right; Create and Options are each hand's Menu. */
+static void mfi_sense_poll_hand(GCController *controller, uint32_t slot)
+{
+   uint32_t                 *buttons = &mfi_pads[slot].buttons.data[0];
+   GCPhysicalInputProfile   *profile = controller.physicalInputProfile;
+   NSDictionary             *pb      = profile.buttons;
+   GCControllerDirectionPad *stick   = [profile.dpads objectForKey:GCInputThumbstick];
+   GCControllerButtonInput  *trigger = [pb objectForKey:GCInputTrigger];
+   bool                      left    = mfi_sense_is_left(controller);
+   int                       axis    = left ? 0 : 2;
+   float                     x       = [[stick xAxis] value];
+   float                     y       = [[stick yAxis] value];
+   float                     ax      = (x < 0.0f) ? -x : x;
+   float                     ay      = (y < 0.0f) ? -y : y;
+
+   /* A thumb resting on the stick moves it a little all the time; in a
+    * playlist the menu takes the right stick's moves for thumbnails */
+   if (x * x + y * y < MFI_SENSE_DEADZONE * MFI_SENSE_DEADZONE)
+      x = y = ax = ay = 0.0f;
+
+   if (left)
+   {
+      /* The stick as a d-pad: its main direction alone, past halfway,
+       * so a push down that drifts sideways is not left or right too */
+      if (ay >= ax)
+         *buttons |= (y >  0.5f) ? (1 << RETRO_DEVICE_ID_JOYPAD_UP)
+                   : (y < -0.5f) ? (1 << RETRO_DEVICE_ID_JOYPAD_DOWN)  : 0;
+      else
+         *buttons |= (x >  0.5f) ? (1 << RETRO_DEVICE_ID_JOYPAD_RIGHT)
+                   : (x < -0.5f) ? (1 << RETRO_DEVICE_ID_JOYPAD_LEFT)  : 0;
+      *buttons |= mfi_sense_down(pb, GCInputButtonA)           ? (1 << RETRO_DEVICE_ID_JOYPAD_Y)      : 0;
+      *buttons |= mfi_sense_down(pb, GCInputButtonB)           ? (1 << RETRO_DEVICE_ID_JOYPAD_X)      : 0;
+      *buttons |= mfi_sense_down(pb, GCInputGripButton)        ? (1 << RETRO_DEVICE_ID_JOYPAD_L)      : 0;
+      *buttons |= [trigger isPressed]                          ? (1 << RETRO_DEVICE_ID_JOYPAD_L2)     : 0;
+      *buttons |= mfi_sense_down(pb, GCInputThumbstickButton)  ? (1 << RETRO_DEVICE_ID_JOYPAD_L3)     : 0;
+      *buttons |= (     mfi_sense_down(pb, GCInputButtonOptions)
+                     || mfi_sense_down(pb, GCInputButtonMenu)) ? (1 << RETRO_DEVICE_ID_JOYPAD_SELECT) : 0;
+   }
+   else
+   {
+      *buttons |= mfi_sense_down(pb, GCInputButtonA)           ? (1 << RETRO_DEVICE_ID_JOYPAD_B)      : 0;
+      *buttons |= mfi_sense_down(pb, GCInputButtonB)           ? (1 << RETRO_DEVICE_ID_JOYPAD_A)      : 0;
+      *buttons |= mfi_sense_down(pb, GCInputGripButton)        ? (1 << RETRO_DEVICE_ID_JOYPAD_R)      : 0;
+      *buttons |= [trigger isPressed]                          ? (1 << RETRO_DEVICE_ID_JOYPAD_R2)     : 0;
+      *buttons |= mfi_sense_down(pb, GCInputThumbstickButton)  ? (1 << RETRO_DEVICE_ID_JOYPAD_R3)     : 0;
+      *buttons |= (     mfi_sense_down(pb, GCInputButtonOptions)
+                     || mfi_sense_down(pb, GCInputButtonMenu)) ? (1 << RETRO_DEVICE_ID_JOYPAD_START)  : 0;
+      mfi_sense_gun  = ([trigger isPressed]                    ? INPUT_POINTER_LEFT  : 0)
+                     | (mfi_sense_down(pb, GCInputGripButton)  ? INPUT_POINTER_RIGHT : 0);
+   }
+   mfi_pads[slot].axes[axis]          = x * 32767.0f;
+   mfi_pads[slot].axes[axis + 1]      = y * 32767.0f;
+   mfi_pads[slot].axes[left ? 4 : 5]  = [trigger value]       * 32767.0f;
+}
+#endif
 
 static void apple_gamecontroller_joypad_poll_internal(GCController *controller, uint32_t slot)
 {
@@ -389,6 +514,16 @@ static void apple_gamecontroller_joypad_poll(void)
     if (!apple_gamecontroller_available())
         return;
 
+#if TARGET_OS_VISION
+    /* Both hands add to it, so it is cleared once rather than by each */
+    mfi_sense_gun = 0;
+    if (mfi_sense_slot >= 0)
+    {
+       mfi_pads[mfi_sense_slot].buttons.data[0] = 0;
+       memset(mfi_pads[mfi_sense_slot].axes, 0, sizeof(mfi_pads[mfi_sense_slot].axes));
+    }
+#endif
+
     for (GCController *controller in [GCController controllers])
     {
        /* If we have not assigned a slot to this controller yet, ignore it. */
@@ -396,9 +531,31 @@ static void apple_gamecontroller_joypad_poll(void)
              && (controller.playerIndex >= 0)
              && (controller.playerIndex < MAX_USERS)
              && !mfi_controller_is_siri_remote(controller))
+       {
+#if TARGET_OS_VISION
+          if (mfi_sense_index(controller) >= 0)
+          {
+             mfi_sense_poll_hand(controller, (uint32_t)controller.playerIndex);
+             continue;
+          }
+#endif
           apple_gamecontroller_joypad_poll_internal(controller,
                 (uint32_t)controller.playerIndex);
+       }
     }
+
+#if TARGET_OS_VISION
+    /* The pair has no Home button to reach the menu by: Create and
+     * Options together stand in for it, and go no further */
+    if (mfi_sense_slot >= 0)
+    {
+       uint32_t *buttons    = &mfi_pads[mfi_sense_slot].buttons.data[0];
+       uint32_t  start_sel  = (1 << RETRO_DEVICE_ID_JOYPAD_START)
+                            | (1 << RETRO_DEVICE_ID_JOYPAD_SELECT);
+       if ((*buttons & start_sel) == start_sel)
+          *buttons          = (*buttons & ~start_sel) | (1 << RARCH_FIRST_CUSTOM_BIND);
+    }
+#endif
 }
 
 static void apple_gamecontroller_joypad_register(GCController *controller)
@@ -842,6 +999,56 @@ static void apple_gamecontroller_joypad_setup_haptics(GCController *controller)
     }
 }
 
+#if TARGET_OS_VISION
+static void mfi_sense_setup_haptics(GCController *controller, int i)
+{
+    MFIRumbleController *rumbler = [[MFIRumbleController alloc] init];
+    apple_rt_send_id(rumbler, @selector(attachController:), controller);
+    mfi_sense_rumblers[i] = rumbler;
+}
+
+static void mfi_sense_release_haptics(int i)
+{
+    MFIRumbleController *rumbler = mfi_sense_rumblers[i];
+    if (!rumbler)
+        return;
+    [rumbler shutdown];
+    mfi_sense_rumblers[i] = nil;
+    /* Released late, as a pad's is in the disconnect below */
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        (void)rumbler;
+    });
+}
+
+/* The strong motor is the left hand's, the weak one the right's */
+static bool mfi_sense_set_rumble(enum retro_rumble_effect type, uint16_t strength)
+{
+    int  i;
+    bool strong = (type == RETRO_RUMBLE_STRONG);
+    bool ret    = false;
+    for (i = 0; i < 2; i++)
+    {
+        MFIRumbleController *rumble = mfi_sense_rumblers[i];
+        GCController        *hand   = mfi_sense_hands[i];
+        if (!rumble || !hand || mfi_sense_is_left(hand) != strong)
+            continue;
+        @try
+        {
+            if (MFI_RUMBLER_SET_STRENGTH(rumble, strength, strong))
+                ret = true;
+        }
+        @catch (NSException *exception)
+        {
+            [rumble forgetPlayback];
+            RARCH_ERR("[MFI] Controller haptics exception: %s\n",
+                  [[exception reason] UTF8String]);
+        }
+    }
+    return ret;
+}
+#endif
+
 static void apple_gamecontroller_joypad_connect(GCController *controller)
 {
     signed desired_index = (int32_t)controller.playerIndex;
@@ -860,6 +1067,22 @@ static void apple_gamecontroller_joypad_connect(GCController *controller)
         RARCH_DBG("[MFI] Got connected notice for controller already connected.\n");
         return;
     }
+
+#if TARGET_OS_VISION
+    /* The pair's second hand joins the first one's pad; a second pair
+     * is not taken */
+    if (mfi_controller_is_spatial(controller) && mfi_sense_slot >= 0)
+    {
+        int i = mfi_sense_hands[0] ? 1 : 0;
+        if (mfi_sense_hands[i])
+            return;
+        mfi_sense_hands[i]     = controller;
+        controller.playerIndex = mfi_sense_slot;
+        apple_gamecontroller_joypad_register(controller);
+        mfi_sense_setup_haptics(controller, i);
+        return;
+    }
+#endif
 
     if (apple_runtime_available(APPLE_RUNTIME_VER(11, 0, 0), APPLE_RUNTIME_VER(14, 0, 0), APPLE_RUNTIME_VER(14, 0, 0)))
     {
@@ -921,6 +1144,18 @@ static void apple_gamecontroller_joypad_connect(GCController *controller)
     }
 
     RARCH_LOG("[MFI] Controller connected, beginning setup and autodetect...\n");
+#if TARGET_OS_VISION
+    if (mfi_controller_is_spatial(controller))
+    {
+        mfi_sense_slot     = (int)controller.playerIndex;
+        mfi_sense_hands[0] = controller;
+        apple_gamecontroller_joypad_register(controller);
+        mfi_sense_setup_haptics(controller, 0);
+        input_autoconfigure_connect(MFI_SENSE_NAME, MFI_SENSE_NAME, NULL,
+              mfi_joypad.ident, (unsigned)mfi_sense_slot, 0, 0);
+        return;
+    }
+#endif
     apple_gamecontroller_joypad_register(controller);
     apple_gamecontroller_joypad_setup_haptics(controller);
     mfi_joypad_autodetect_add((unsigned)controller.playerIndex, [controller.vendorName cStringUsingEncoding:NSUTF8StringEncoding]);
@@ -932,6 +1167,26 @@ static void apple_gamecontroller_joypad_disconnect(GCController* controller)
 
     if (pad < 0 || pad >= MAX_MFI_CONTROLLERS)
         return;
+
+#if TARGET_OS_VISION
+    {
+        int i = mfi_sense_index(controller);
+        if (i >= 0)
+        {
+            GCController *other = mfi_sense_hands[!i];
+            mfi_sense_release_haptics(i);
+            mfi_sense_hands[i] = nil;
+            /* The pad stays while the other hand does */
+            if (other)
+            {
+                if (mfi_controllers[pad] == controller)
+                    mfi_controllers[pad] = other;
+                return;
+            }
+            mfi_sense_slot = -1;
+        }
+    }
+#endif
 
     if (mfi_rumblers[pad])
     {
@@ -1154,6 +1409,13 @@ static void apple_gamecontroller_haptics_idle(void)
             if (mfi_rumblers[i] && MFI_RUMBLER_STOP_QUIET(mfi_rumblers[i], now))
                 pending = true;
         }
+#if TARGET_OS_VISION
+        for (i = 0; i < 2; i++)
+        {
+            if (mfi_sense_rumblers[i] && MFI_RUMBLER_STOP_QUIET(mfi_sense_rumblers[i], now))
+                pending = true;
+        }
+#endif
     }
 
     mfi_haptic_quiet_pending = pending;
@@ -1267,6 +1529,11 @@ static bool apple_gamecontroller_joypad_set_rumble(unsigned pad,
             MFI_DEVICE_HAPTICS_PLAY(strength, (type == RETRO_RUMBLE_STRONG));
         }
     }
+#endif
+
+#if TARGET_OS_VISION
+    if ((int)pad == mfi_sense_slot)
+       return mfi_sense_set_rumble(type, strength);
 #endif
 
     if (pad < MAX_MFI_CONTROLLERS)

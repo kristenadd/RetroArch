@@ -39,11 +39,23 @@ fi
 
 URL_BASE="https://buildbot.libretro.com/nightly/apple"
 
+# The buildbot has no visionOS cores; they come from a GitHub release instead,
+# under the buildbot's file names, with index.txt in place of its listing.
+CORES_RELEASE_URL=
+
 if [ "$PLATFORM_FAMILY_NAME" = "tvOS" -o "$1" = "tvos" -o "$1" = "--tvos" ] ; then
     CORES_DIR="${APPLE_DIR}/tvOS/modules"
     PLATFORM=tvos
     URL_PLATFORMS=( tvos-arm64 )
     if [ "$1" = "tvos" -o "$1" = "--tvos" ] ; then
+        shift
+    fi
+elif [ "$PLATFORM_FAMILY_NAME" = "xrOS" -o "$1" = "visionos" -o "$1" = "--visionos" ] ; then
+    CORES_DIR="${APPLE_DIR}/visionOS/modules"
+    PLATFORM=visionos
+    URL_PLATFORMS=( visionos-arm64 )
+    CORES_RELEASE_URL="${VISIONOS_CORES_URL:-https://github.com/kristenadd/retroarch-cores/releases/download/visionos-cores-latest}"
+    if [ "$1" = "visionos" -o "$1" = "--visionos" ] ; then
         shift
     fi
 elif [ "$PLATFORM_FAMILY_NAME" = "macOS" -o "$1" = "macos" -o "$1" = "--macos" ] ; then
@@ -80,8 +92,13 @@ function update_dylib() {
         mkdir "$dylib".tmp
         pushd "$dylib".tmp >/dev/null
         for urlp in "${URL_PLATFORMS[@]}" ; do
-            debug curl $CURL_DEBUG -o "$dylib".zip "$URL_BASE"/"$urlp"/latest/"$dylib".zip
-            curl $CURL_DEBUG -o "$dylib".zip "$URL_BASE"/"$urlp"/latest/"$dylib".zip
+            if [ -n "$CORES_RELEASE_URL" ] ; then
+                zip_url="$CORES_RELEASE_URL"/"$dylib".zip
+            else
+                zip_url="$URL_BASE"/"$urlp"/latest/"$dylib".zip
+            fi
+            debug curl $CURL_DEBUG -L -o "$dylib".zip "$zip_url"
+            curl $CURL_DEBUG -L -o "$dylib".zip "$zip_url"
             if [ ! -f "$dylib".zip ] ; then
                 printf "${RED}Download ${dylib} failed${NC}\n"
                 break
@@ -107,8 +124,13 @@ function update_dylib() {
         # Download dSYM if requested
         if [ -n "$DOWNLOAD_DSYM" ] ; then
             for urlp in "${URL_PLATFORMS[@]}" ; do
-                debug curl $CURL_DEBUG -o "$dylib".dSYM.zip "$URL_BASE"/"$urlp"/latest/dSYM/"$dylib".dSYM.zip
-                curl $CURL_DEBUG -o "$dylib".dSYM.zip "$URL_BASE"/"$urlp"/latest/dSYM/"$dylib".dSYM.zip
+                if [ -n "$CORES_RELEASE_URL" ] ; then
+                    dsym_url="$CORES_RELEASE_URL"/"$dylib".dSYM.zip
+                else
+                    dsym_url="$URL_BASE"/"$urlp"/latest/dSYM/"$dylib".dSYM.zip
+                fi
+                debug curl $CURL_DEBUG -L -o "$dylib".dSYM.zip "$dsym_url"
+                curl $CURL_DEBUG -L -o "$dylib".dSYM.zip "$dsym_url"
                 if [ -f "$dylib".dSYM.zip ] ; then
                     debug unzip $UNZIP_DEBUG "$dylib".dSYM.zip
                     unzip $UNZIP_DEBUG "$dylib".dSYM.zip
@@ -149,7 +171,11 @@ function update_dylib() {
 allcores=
 function get_all_cores() {
     if [ -z "$allcores" ] ; then
-        allcores=($(curl $CURL_DEBUG "$URL_BASE/${URL_PLATFORMS[0]}/latest/" | sed -e 's/></\n/g' | grep '>[^<]\+\.dylib.zip<' | sed -e 's/.*>\(.*\)\.zip<.*/\1/'))
+        if [ -n "$CORES_RELEASE_URL" ] ; then
+            allcores=($(curl $CURL_DEBUG -L "$CORES_RELEASE_URL/index.txt"))
+        else
+            allcores=($(curl $CURL_DEBUG "$URL_BASE/${URL_PLATFORMS[0]}/latest/" | sed -e 's/></\n/g' | grep '>[^<]\+\.dylib.zip<' | sed -e 's/.*>\(.*\)\.zip<.*/\1/'))
+        fi
     fi
 }
 
@@ -316,6 +342,10 @@ if [ -z "$1" ] ; then
 else
     while [ -n "$1" ] ; do
         if [ "$1" = "all" ] ; then
+            dylibs=(${allcores[*]})
+        elif [ "$1" = "appstore" -a "$PLATFORM" = "visionos" ] ; then
+            # The release holds only the cores chosen for visionOS
+            DOWNLOAD_DSYM=1
             dylibs=(${allcores[*]})
         elif [ "$1" = "appstore" ] ; then
             DOWNLOAD_DSYM=1

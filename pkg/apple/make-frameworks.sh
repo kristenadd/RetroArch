@@ -30,6 +30,16 @@ elif [ "$PLATFORM_FAMILY_NAME" = "iOS" ] ; then
         VTOOL_PLATFORM="ios"
     fi
     DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET}"
+elif [ "$PLATFORM_FAMILY_NAME" = "xrOS" ] ; then
+    BASE_DIR="visionOS"
+    SUFFIX="_visionos"
+    PLATFORM="visionos"
+    if [ "$PLATFORM_NAME" = "xrsimulator" ] ; then
+        VTOOL_PLATFORM="visionossim"
+    else
+        VTOOL_PLATFORM="visionos"
+    fi
+    DEPLOYMENT_TARGET="${XROS_DEPLOYMENT_TARGET}"
 elif [ "$PLATFORM_FAMILY_NAME" = "macOS" ] ; then
     BASE_DIR="OSX"
     SUFFIX=
@@ -64,7 +74,7 @@ process_one() {
     # Apple's ld writes and other linkers do not; one core without it
     # fails the whole upload (ITMS-90125). Leave such a core out of an
     # App Store build and name it, rather than lose every other core.
-    if [ -n "$APPSTORE_BUILD" ] && [ "$PLATFORM_FAMILY_NAME" = "iOS" -o "$PLATFORM_FAMILY_NAME" = "tvOS" ] ; then
+    if [ -n "$APPSTORE_BUILD" ] && [ "$PLATFORM_FAMILY_NAME" = "iOS" -o "$PLATFORM_FAMILY_NAME" = "tvOS" -o "$PLATFORM_FAMILY_NAME" = "xrOS" ] ; then
         cryptid=$(otool -l "$dylib" | awk '/cmd LC_ENCRYPTION_INFO/ { f = 1 } f && $1 == "cryptid" { print $2; exit }')
         if [ -z "$cryptid" ] ; then
             echo "warning: leaving $fwName out of the App Store build: $(basename "$dylib") has no LC_ENCRYPTION_INFO_64 (not linked by Apple's ld)"
@@ -79,7 +89,7 @@ process_one() {
 
     fwDir="${OUTDIR}/${fwName}.framework"
     mkdir -p "$fwDir"
-    if [ "$PLATFORM_FAMILY_NAME" = "iOS" -o "$PLATFORM_FAMILY_NAME" = "tvOS" ] ; then
+    if [ "$PLATFORM_FAMILY_NAME" = "iOS" -o "$PLATFORM_FAMILY_NAME" = "tvOS" -o "$PLATFORM_FAMILY_NAME" = "xrOS" ] ; then
         build_sdk=$(vtool -show-build "$dylib" | grep sdk | awk '{print $2}')
         vtool -set-build-version "${VTOOL_PLATFORM}" "${DEPLOYMENT_TARGET}" "${build_sdk}" -set-build-tool "$VTOOL_PLATFORM" ld 1115.7.3 -set-source-version 0.0 -replace -output "$dylib" "$dylib"
     fi

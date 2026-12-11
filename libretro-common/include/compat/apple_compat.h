@@ -74,7 +74,9 @@ NS_INLINE CF_RETURNS_RETAINED CFTypeRef CFBridgingRetainCompat(id X)
 
 #ifdef __OBJC__
 #import <UIKit/UIKit.h>
+#if !TARGET_OS_VISION
 #import <GLKit/GLKit.h>
+#endif
 #import <Foundation/Foundation.h>
 #endif
 

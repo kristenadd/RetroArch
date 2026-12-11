@@ -52,6 +52,9 @@
 #if TARGET_OS_IOS
 #import <MobileCoreServices/MobileCoreServices.h>
 #endif
+#if TARGET_OS_VISION && defined(HAVE_MFI)
+#import <GameController/GameController.h>
+#endif
 #endif
 
 #include "../../configuration.h"
@@ -234,6 +237,32 @@ void rarch_stop_draw_observer(void)
     iterate_observer = NULL;
 }
 
+#if TARGET_OS_VISION
+/* visionOS has no UIScreen: the window is the display. Nothing reports
+ * its rate, but a running link's duration is the compositor's frame
+ * interval; before the first frame, Vision Pro's 90 Hz. */
+static float cocoa_vision_refresh_rate(void)
+{
+   CocoaView     *view = (BRIDGE CocoaView*)nsview_get_ptr();
+   CADisplayLink *link = view ? view.displayLink : nil;
+   if (link && link.duration > 0.0)
+      return (float)(1.0 / link.duration);
+   return 90.0f;
+}
+
+/* The window's size in pixels; 0 x 0 before there is one */
+static CGSize cocoa_vision_window_pixels(void)
+{
+   CocoaView *view  = (BRIDGE CocoaView*)nsview_get_ptr();
+   UIWindow  *win   = view ? view.view.window : nil;
+   CGFloat    scale;
+   if (!win)
+      return CGSizeZero;
+   scale            = win.traitCollection.displayScale;
+   return CGSizeMake(win.bounds.size.width * scale, win.bounds.size.height * scale);
+}
+#endif
+
 @implementation CocoaView
 
 + (void)initialize
@@ -375,9 +404,13 @@ retro_time_t cocoa_last_vblank_time(void)
          /* -[UIScreen maximumFramesPerSecond] is iOS 10.3 / tvOS 10.2;
           * before it every screen is 60 Hz */
          float hz = 60.0f;
+#if TARGET_OS_VISION
+         hz = cocoa_vision_refresh_rate();
+#else
          if (apple_runtime_available(0, APPLE_RUNTIME_VER(10, 3, 0), APPLE_RUNTIME_VER(10, 2, 0)))
             hz = (float)apple_rt_get_long([UIScreen mainScreen],
                   sel_registerName("maximumFramesPerSecond"));
+#endif
          cocoa_display_link_set_rate(view.displayLink, hz);
       }
       [view.displayLink addToRunLoop:[NSRunLoop currentRunLoop] forMode:NSRunLoopCommonModes];
@@ -1024,6 +1057,16 @@ retro_time_t cocoa_last_vblank_time(void)
     siriSwipeRight.direction                 = UISwipeGestureRecognizerDirectionRight;
     siriSwipeRight.delegate                  = self;
     [self.view addGestureRecognizer:siriSwipeRight];
+#elif TARGET_OS_VISION && defined(HAVE_MFI)
+    {
+       /* Without it visionOS turns controller presses into pinches where
+        * the user looks, and GameController reads nothing. Delivery stays
+        * exclusive: asking for the view's events too left both empty. */
+       GCEventInteraction *gc = [GCEventInteraction new];
+       gc.handledEventTypes   = GCUIEventTypeGamepad;
+       [self.view addInteraction:gc];
+       RARCH_RELEASE(gc);
+    }
 #endif
 }
 
@@ -1135,6 +1178,9 @@ void osx_show_file_sheet(void)
 
 void *cocoa_screen_get_chosen(void)
 {
+#if TARGET_OS_VISION
+    return NULL;
+#else
     unsigned monitor_index;
     settings_t *settings = config_get_ptr();
     NSArray *screens     = [RAScreen screens];
@@ -1146,6 +1192,7 @@ void *cocoa_screen_get_chosen(void)
     if (monitor_index >= [screens count])
         return (BRIDGE void*)screens;
     return ((BRIDGE void*)[screens objectAtIndex:monitor_index]);
+#endif
 }
 
 /* Main-thread trampoline for threaded video.
@@ -1389,6 +1436,7 @@ float cocoa_screen_get_backing_scale_factor(void)
 float cocoa_screen_get_backing_scale_factor(void) { return 1.0f; }
 #endif
 #else
+#if !TARGET_OS_VISION
 static float get_from_selector(
       Class obj_class, id obj_id, SEL selector, CGFloat *ret)
 {
@@ -1401,10 +1449,16 @@ static float get_from_selector(
     RELEASE(invocation);
     return *ret;
 }
+#endif
 
 /* NOTE: nativeScale only available on iOS 8.0 and up. */
 float cocoa_screen_get_native_scale(void)
 {
+#if TARGET_OS_VISION
+    CocoaView *view      = (BRIDGE CocoaView*)nsview_get_ptr();
+    UIWindow  *win       = view ? view.view.window : nil;
+    return win ? (float)win.traitCollection.displayScale : 0.0f;
+#else
     SEL selector;
     static CGFloat ret   = 0.0f;
     RAScreen *screen     = NULL;
@@ -1432,6 +1486,7 @@ float cocoa_screen_get_native_scale(void)
        ret = 1.0f;
 #endif
     return ret;
+#endif
 }
 #endif
 
@@ -1488,6 +1543,21 @@ void cocoa_display_link_set_rate(id link, float hz)
 {
    if (!link || hz <= 0.0f)
       return;
+#if TARGET_OS_VISION
+   {
+      /* Vision Pro composites at 90 Hz, or 96 or 100: 60 Hz is none of
+       * them, and a range around it can be given 45. Asked for the
+       * panel's own rate, the link ticks at it and the audio clock
+       * paces the core. */
+      cocoa_frame_rate_range_t r;
+      r.minimum   = hz;
+      r.maximum   = (hz > 100.0f) ? hz : 100.0f;
+      r.preferred = (hz > 90.0f)  ? hz : 90.0f;
+      ((void (*)(id, SEL, cocoa_frame_rate_range_t))objc_msgSend)(link,
+            sel_registerName("setPreferredFrameRateRange:"), r);
+      return;
+   }
+#endif
    if (apple_runtime_available(0, APPLE_RUNTIME_VER(15, 0, 0), APPLE_RUNTIME_VER(15, 0, 0)))
       COCOA_DISPLAY_LINK_SET_RATE(link, hz);
    else if (apple_runtime_available(0, APPLE_RUNTIME_VER(10, 0, 0), APPLE_RUNTIME_VER(10, 0, 0)))
@@ -1524,6 +1594,8 @@ float cocoa_get_refresh_rate(void)
    /* CGDisplayModeGetRefreshRate returns 0 on most built-in LCDs;
     * hand the caller a sane fallback instead of 0 Hz. */
    return (rate > 0.0f) ? rate : 60.0f;
+#elif TARGET_OS_VISION
+   return cocoa_vision_refresh_rate();
 #else /* iOS / tvOS */
    /* Prefer the panel's own capability over the CADisplayLink's
     * preferred rate.
@@ -1602,6 +1674,8 @@ float cocoa_get_window_refresh_rate(void)
          return (float)max_fps;
    }
    return 0.0f;
+#elif TARGET_OS_VISION
+   return view ? cocoa_vision_refresh_rate() : 0.0f;
 #else /* iOS / tvOS */
    UIScreen *screen = (view && view.view.window) ? view.view.window.screen : nil;
 
@@ -1648,7 +1722,7 @@ void cocoa_watch_window_output(void)
                   name:NSWindowDidChangeScreenNotification object:nil];
    [center addObserver:observer selector:@selector(outputChanged:)
                   name:NSApplicationDidChangeScreenParametersNotification object:nil];
-#else
+#elif !TARGET_OS_VISION
    [center addObserver:observer selector:@selector(outputChanged:)
                   name:UIScreenModeDidChangeNotification object:nil];
    [center addObserver:observer selector:@selector(outputChanged:)
@@ -1661,7 +1735,12 @@ void cocoa_watch_window_output(void)
 void cocoa_get_video_output_size(unsigned *dims,
       char *desc, size_t desc_len)
 {
-#if TARGET_OS_IPHONE
+#if TARGET_OS_VISION
+   CGSize px = cocoa_vision_window_pixels();
+   *dims     = VIDEO_SCALE_PACK((unsigned)px.width, (unsigned)px.height);
+   if (desc && desc_len > 0)
+      strlcpy_lit(desc, "Window", desc_len);
+#elif TARGET_OS_IPHONE
    UIScreen *screen = [UIScreen mainScreen];
    if (apple_runtime_available(0, APPLE_RUNTIME_VER(8, 0, 0), APPLE_RUNTIME_VER(9, 0, 0)))
    {
@@ -1799,11 +1878,18 @@ bool cocoa_get_metrics(
       void *data, enum display_metric_types type,
       float *value)
 {
+#if TARGET_OS_VISION
+   CGSize  px                    = cocoa_vision_window_pixels();
+   float   scale                 = cocoa_screen_get_native_scale();
+   float   physical_width        = px.width;
+   float   physical_height       = px.height;
+#else
    RAScreen *screen              = (BRIDGE RAScreen*)cocoa_screen_get_chosen();
    float   scale                 = cocoa_screen_get_native_scale();
    CGRect  screen_rect           = [screen bounds];
    float   physical_width        = screen_rect.size.width  * scale;
    float   physical_height       = screen_rect.size.height * scale;
+#endif
    float   dpi                   = 160                     * scale;
    NSInteger idiom_type          = [[UIDevice currentDevice] userInterfaceIdiom];
 

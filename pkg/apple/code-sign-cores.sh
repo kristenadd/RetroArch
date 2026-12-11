@@ -18,6 +18,8 @@ ITEMS=""
 
 if [ "$1" = "tvos" ]; then
     CORES_DIR="${PROJECT_DIR}/tvOS/modules"
+elif [ "$1" = "visionos" ]; then
+    CORES_DIR="${PROJECT_DIR}/visionOS/modules"
 else
     CORES_DIR="${PROJECT_DIR}/iOS/modules"
 fi

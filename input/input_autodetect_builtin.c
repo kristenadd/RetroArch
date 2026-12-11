@@ -810,6 +810,25 @@ DECL_AXIS(r_y_minus, +3) \
 DECL_AXIS(l2, +4) \
 DECL_AXIS(r2, +5)
 
+/* The two hands of a PlayStation VR2 Sense pair as one pad (mfi_joypad.m)
+ * and a lightgun: the right hand's trigger fires and its grip reloads;
+ * the left hand's trigger, grip and Square are the other buttons, its
+ * stick the d-pad. Create and Options together are its Home button. */
+#define MFI_SENSE_BINDS \
+MFI_DEFAULT_BINDS \
+DECL_BTN_EX(menu_toggle, 16, "Create + Options") \
+DECL_BTN(gun_trigger, 13) \
+DECL_BTN(gun_offscreen_shot, 11) \
+DECL_BTN(gun_aux_a, 12) \
+DECL_BTN(gun_aux_b, 10) \
+DECL_BTN(gun_aux_c, 1) \
+DECL_BTN(gun_start, 3) \
+DECL_BTN(gun_select, 2) \
+DECL_BTN(gun_dpad_up, 4) \
+DECL_BTN(gun_dpad_down, 5) \
+DECL_BTN(gun_dpad_left, 6) \
+DECL_BTN(gun_dpad_right, 7)
+
 #ifdef HAVE_HID
 /* The hid joypad driver's 8BitDo pads, numbered as their reports number
  * them (input/connect/connect_8bitdo.c), for the ones with no profile
@@ -1017,6 +1036,7 @@ const char* const input_builtin_autoconfs[] =
 #endif
 #if HAVE_MFI
    DECL_AUTOCONF_DEVICE("mFi Controller", "mfi", MFI_DEFAULT_BINDS),
+   DECL_AUTOCONF_DEVICE("PlayStation VR2 Sense", "mfi", MFI_SENSE_BINDS),
 #endif
 #ifdef HAVE_OPENXR
    DECL_AUTOCONF_DEVICE(INPUT_OPENXR_JOYPAD_COMBINED, INPUT_OPENXR_JOYPAD, OPENXR_DEFAULT_BINDS),

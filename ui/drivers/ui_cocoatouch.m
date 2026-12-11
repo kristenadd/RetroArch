@@ -100,6 +100,9 @@
 #import <GameController/GCMouse.h>
 #import <GameController/GCMouseInput.h>
 #endif
+#if TARGET_OS_VISION
+#include "cocoa/vision_window.h"
+#endif
 
 #ifdef HAVE_KSCRASH
 #import <KSCrash.h>
@@ -259,6 +262,7 @@ void cocoa_request_layout(void)
    [[CocoaView get].view setNeedsLayout];
 }
 
+#if !TARGET_OS_VISION
 static void handle_touch_event(NSArray* touches)
 {
 #if !TARGET_OS_TV
@@ -279,6 +283,7 @@ static void handle_touch_event(NSArray* touches)
    }
 #endif
 }
+#endif
 
 #ifndef HAVE_APPLE_STORE
 /* iOS7 Keyboard support */
@@ -571,8 +576,12 @@ enum
       if (event.type == (UIEventType)11)
          return;
    }
+#if !TARGET_OS_VISION
+   /* visionOS is played with controllers alone: a look and pinch is
+    * not input */
    if (event.allTouches.count)
       handle_touch_event(event.allTouches.allObjects);
+#endif
 
 #if __IPHONE_OS_VERSION_MAX_ALLOWED < 70000
    {
@@ -652,6 +661,21 @@ API_AVAILABLE(ios(13.0), tvos(13.0))
    app.window.windowScene = (UIWindowScene *)scene;
    app.window.frame = ((UIWindowScene *)scene).coordinateSpace.bounds;
    [app.window makeKeyAndVisible];
+#if TARGET_OS_VISION
+   {
+      /* A floating 16:9 window that keeps its shape when resized */
+      UIWindowSceneGeometryPreferencesVision *g =
+         [[UIWindowSceneGeometryPreferencesVision alloc] initWithSize:CGSizeMake(1280, 720)];
+      g.minimumSize          = CGSizeMake(640, 360);
+      g.maximumSize          = CGSizeMake(3200, 1800);
+      g.resizingRestrictions = UIWindowSceneResizingRestrictionsUniform;
+      [(UIWindowScene *)scene requestGeometryUpdateWithPreferences:g errorHandler:nil];
+      RARCH_RELEASE(g);
+   }
+#ifdef HAVE_MFI
+   rarch_vision_aim_attach((BRIDGE void *)app.window);
+#endif
+#endif
 
    /* A URL that launched the app comes here, not to
     * scene:openURLContexts:; RetroArch is up by now
@@ -742,7 +766,7 @@ API_AVAILABLE(ios(13.0), tvos(13.0))
           * _renderView and satisfies the ivar's ownership invariant
           * directly.  No extra RARCH_RETAIN needed. */
          _renderView = [MetalLayerView new];
-#if TARGET_OS_IOS
+#if TARGET_OS_IOS || TARGET_OS_VISION
          _renderView.multipleTouchEnabled = YES;
 #endif
          break;
@@ -753,13 +777,14 @@ API_AVAILABLE(ios(13.0), tvos(13.0))
             MetalView *v = [MetalView new];
             v.paused                = YES;
             v.enableSetNeedsDisplay = NO;
-#if TARGET_OS_IOS
+#if TARGET_OS_IOS || TARGET_OS_VISION
             v.multipleTouchEnabled  = YES;
 #endif
             _renderView = v;
          }
          break;
 #endif
+#ifdef HAVE_OPENGLES
        case APPLE_VIEW_TYPE_OPENGL_ES:
          /* glkitview_init() returns an unretained pointer to the
           * cocoa_gl_ctx.m singleton.  Retain explicitly so _renderView
@@ -768,6 +793,7 @@ API_AVAILABLE(ios(13.0), tvos(13.0))
           * __strong ivar assignment takes the retain via objc_storeStrong. */
          _renderView = RARCH_RETAIN((BRIDGE GLKView*)glkitview_init());
          break;
+#endif
 
        case APPLE_VIEW_TYPE_NONE:
        default:
@@ -776,6 +802,16 @@ API_AVAILABLE(ios(13.0), tvos(13.0))
 
    UIView *rootView = [CocoaView get].view;
    [rootView addSubview:_renderView];
+#if TARGET_OS_VISION && defined(HAVE_MFI)
+   {
+      /* On the view looked and pointed at as well as its container,
+       * as the ports that read spatial controllers have it */
+      GCEventInteraction *gc = [GCEventInteraction new];
+      gc.handledEventTypes   = GCUIEventTypeGamepad;
+      [_renderView addInteraction:gc];
+      RARCH_RELEASE(gc);
+   }
+#endif
 #if TARGET_OS_IOS && defined(RARCH_SDK_POINTER)
    if (apple_runtime_available(0, APPLE_RUNTIME_VER(13, 4, 0), 0))
    {
@@ -869,7 +905,11 @@ static CGFloat cocoa_margin_points(float percent, CGFloat extent, CGFloat scale)
    if (_vt == APPLE_VIEW_TYPE_METAL)
    {
       MetalView *metalView = (MetalView*) _renderView;
+#if TARGET_OS_VISION
+      CGFloat scale        = _renderView.traitCollection.displayScale;
+#else
       CGFloat scale        = [[UIScreen mainScreen] scale];
+#endif
       [metalView setDrawableSize:CGSizeMake(
             _renderView.bounds.size.width * scale,
             _renderView.bounds.size.height * scale
@@ -894,7 +934,7 @@ static CGFloat cocoa_margin_points(float percent, CGFloat extent, CGFloat scale)
 {
    if (_documentsDirectory == nil)
    {
-#if TARGET_OS_IOS
+#if TARGET_OS_IOS || TARGET_OS_VISION
       NSArray *paths      = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
 #elif TARGET_OS_TV
       NSArray *paths      = NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
@@ -1194,7 +1234,12 @@ bool cocoa_audio_session_begin_record(unsigned preferred_rate,
     * Under ARC the strong setter retains and ARC scope-releases the
     * temp.  Statement-only macro, so RARCH_AUTORELEASE goes on its
     * own line. */
+#if TARGET_OS_VISION
+   /* No screen to size it by; the scene delegate gives it its frame */
+   UIWindow *win      = [[UIWindow alloc] initWithFrame:CGRectZero];
+#else
    UIWindow *win      = [[UIWindow alloc] initWithFrame:[[UIScreen mainScreen] bounds]];
+#endif
    RARCH_AUTORELEASE(win);
    self.window        = win;
    [self.window makeKeyAndVisible];
